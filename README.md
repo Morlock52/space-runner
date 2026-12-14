@@ -1,63 +1,44 @@
 # Space Runner
 
-A fast, minimalist 2.5D space endless runner. One HTML file, Canvas 2D, no build step, no dependencies. Plays on desktop and phones.
+A minimalist 2.5D space endless runner. One HTML file, Canvas 2D, no build step, no dependencies. Plays on desktop and phones.
 
 **Play:** https://morlock52.github.io/space-runner/
 
 ![Gameplay (desktop)](screenshot.png)
 ![Gameplay (phone)](screenshot-mobile.png)
+![Upgrade tree](screenshot-tree.png)
 
 ## How to play
-Pilot a small ship down an asteroid corridor. Dodge rocks and enemy fire, **graze** hazards for bonuses, and collect energy orbs.
+Pilot a small ship down an asteroid corridor. Dodge rocks and enemy fire, **graze** hazards for bonuses, collect energy orbs, and let the auto-fire chip away at enemies. Dodging comes first; shooting is secondary.
 
-- **Graze (near miss):** skim past a hazard without touching it for a short slow-mo, a flash and a bonus. Chain grazes within 2s for a growing multiplier (**max x6**).
-- **Orbs:** +10 each and they pull toward you. Collect **10** to charge a **shield** that absorbs one hit (and blasts nearby debris).
-- **Waves:** the wave rises every 12s: speed climbs, gaps tighten, rows get denser. Enemy drones appear from **wave 2**: a red lock line, then a bolt. From wave 4 they fire 3-bolt volleys.
-- Every row always has a reachable gap, even if you are at the far edge of the previous one.
-- One life. High score is saved in your browser (localStorage).
+- **Hull:** 100 HP. Hits deal damage instead of killing outright; floating numbers show how much. The game-over screen shows a damage breakdown by source.
+- **Shield:** an absorb layer (capacity 30). Every 10 orbs charge it to full.
+- **Graze (near miss):** skim past a hazard for slow-mo, a flash and a bonus. Chained grazes raise the multiplier (ceiling x6, upgradeable).
+- **Waves:** a new wave every 15 s. Wave 1 is a gentle warm-up, wave 2 is the first real test. The first 30 s show tutorial prompts and cannot kill you (hull never drops below 25).
+- **Enemies:** debris, asteroids, drones, and later armored asteroids, chargers (from behind, with a warning marker), mines (from the sides) and turrets (from the rails). Full numbers: [BALANCE.md](BALANCE.md).
+- **Upgrades:** orbs are banked across runs. Spend them in the **UPGRADES** tree (start or game-over screen, or press U). Tier 2 unlocks after a best run of 45 s, Tier 3 after 90 s.
+- High score and best time are saved in your browser (localStorage).
 
 ## Controls
 | | Keyboard | Touch / mouse |
 |---|---|---|
-| Steer | `←` `→` or `A` `D` | Drag anywhere (ship follows your finger), or press-and-hold the left / right half of the screen |
+| Steer | `←` `→` or `A` `D` | Drag anywhere, or press-and-hold the left / right half of the screen |
+| Fire | automatic | automatic |
 | Start / retry | `Space` / `Enter` | Tap |
+| Upgrades | `U` (menu / game over) | UPGRADES button |
 | Pause | `P` / `Esc` (also auto-pauses when the tab loses focus) | Pause button |
 | Mute | `M` | Speaker button |
 
-Sound is synthesized with the Web Audio API (no audio files) and unlocks on your first input.
-
-## Changes in v2.0
-**Difficulty** (v1 -> v2)
-
-| | v1 | v2 |
-|---|---|---|
-| Start speed / ramp / cap (units/s) | 6.5 / +0.10 per s / 18 | 8.5 / +0.18 per s / 24 |
-| Wave length | 16 s | 12 s |
-| Gap half-width (wave 1 -> floor) | 2.3 -> 1.15 | 1.7 -> 0.85 |
-| Row interval (wave 1 -> floor) | 0.95 s -> 0.5 s | 0.78 s -> 0.40 s |
-| Rock density (wave 1) | 0.59 | 0.78 (up to 0.95) |
-| Mid-row debris | from wave 2, 20% | from wave 1, 48% (up to 95%) |
-| Enemy drones start | wave 3 | wave 2 |
-| Triple volleys / double drones | wave 6 / wave 8 | wave 4 / wave 6 |
-| Drone telegraph (lock / fire) | 0.8 s / 1.1 s | 0.6 s / 0.95 s |
-| Graze window | 0.60 | 0.38 |
-| Graze multiplier cap / chain window | x8 / 2.6 s | x6 / 2.0 s |
-| Orbs for a shield | 8 | 10 |
-| Orb magnet radius | 1.7 | 1.3 |
-
-**Visuals**
-- Pseudo-3D corridor: rails and a floor grid converge toward a vanishing point, objects scale in from depth and fade in, atmospheric haze at the horizon.
-- Three parallax star layers (they also shift with the ship) over two scrolling nebula layers.
-- Shaded, lit ship (rim light, faceted hull, canopy highlight); rotating faceted asteroids lit from a fixed light.
-- Additive glow on orbs, engine, bolts, shield; particle trails, graze sparks, pickup and explosion bursts, shockwave rings, amber graze vignette, tuned screen shake and a small zoom pulse.
-- Performance: pooled particles (capped), pre-rendered sprites and background tile, no per-frame gradients, canvas pixel budget by quality, and **automatic quality reduction** if the frame time stays high.
-- The `window.__runner` test hook is now only exposed with `?debug` in the URL.
+## Changes in v3.0
+- Hull HP and shield absorb layer replace one-hit death; explicit damage per enemy type with +5% per wave; damage log and game-over breakdown.
+- Auto-fire standard shot; enemies have HP and hits-to-kill.
+- New enemies: armored asteroid, charger, mine, turret.
+- Gentler wave 1, tutorial prompts, no death in the first 30 s.
+- Upgrade tree with banked orbs, tier gates, reset.
+- See [BALANCE.md](BALANCE.md) for the full tables and the v2 → v3 comparison.
 
 ## Run locally
-Open `index.html` in a browser, or `npx serve .`.
-
-## Deploy
-Static file. GitHub Pages: Settings → Pages → Deploy from `main` / root.
+Open `index.html` in a browser, or `npx serve .`. Add `?debug` to the URL to expose test hooks and damage logging.
 
 ## License
 MIT
