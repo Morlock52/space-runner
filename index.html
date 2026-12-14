@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#05060d">
-<meta name="description" content="Space Runner - a fast, minimalist endless runner. Dodge asteroids and enemy fire, graze for bonuses, collect energy orbs.">
+<meta name="description" content="Space Runner - a fast, minimalist 2.5D endless runner. Dodge asteroids and enemy fire, graze for bonuses, collect energy orbs.">
 <title>Space Runner</title>
 <style>
   html,body{margin:0;height:100%;background:#05060d;overflow:hidden;overscroll-behavior:none;touch-action:none;
@@ -17,31 +17,102 @@
 <script>
 (() => {
 'use strict';
+const SR_VERSION = '2.0';
+const DEBUG = /[?&]debug\b/.test(location.search);
 /* ---------- helpers ---------- */
-const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const cv = document.getElementById('c'), ctx = cv.getContext('2d', { alpha:false });
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const rand = (a, b) => a + Math.random() * (b - a);
 const lerp = (a, b, t) => a + (b - a) * t;
 const TAU = Math.PI * 2;
-const C = { bg:'#05060d', cyan:'#3df5ff', amber:'#ffc247', red:'#ff4d6a', ink:'#e8f1ff', dim:'#7c88b0', rock:'#0c0f1c' };
+const C = { bg:'#05060d', cyan:'#3df5ff', amber:'#ffc247', red:'#ff4d6a', ink:'#e8f1ff', dim:'#7c88b0' };
 const store = {
   get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : v; } catch(e){ return d; } },
   set(k, v){ try { localStorage.setItem(k, v); } catch(e){} }
 };
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+
+/* ---------- quality (auto-reduces if frames get slow) ---------- */
+let Q = 2;                                  // 2 high, 1 medium, 0 low
+const PIX_BUDGET = [0.36e6, 0.62e6, 1.05e6], PCAPS = [110, 240, 420];   // max canvas pixels per quality level
 
 /* ---------- layout ---------- */
-let W = 0, H = 0, dpr = 1, fw = 0, fx = 0, u = 1, bgGrad = null;
+let W = 0, H = 0, dpr = 1, fw = 0, fx = 0, cxp = 0, u = 1;
+let fogGrad = null, vigWhite = null, vigAmber = null, bgTile = null, nebB = null, bgGrad = null;
+const spr = {};
 function resize(){
-  dpr = Math.min(window.devicePixelRatio || 1, 3);
   W = window.innerWidth; H = window.innerHeight;
+  dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(PIX_BUDGET[Q] / (W * H))));
   cv.width = Math.max(1, Math.round(W * dpr)); cv.height = Math.max(1, Math.round(H * dpr));
-  fw = Math.min(W, H * 0.78, 720); fx = (W - fw) / 2; u = fw / 10;
-  bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-  bgGrad.addColorStop(0, '#05060d'); bgGrad.addColorStop(1, '#0a0e22');
-  initStars();
+  fw = Math.min(W, H * 0.78, 720); fx = (W - fw) / 2; cxp = fx + fw / 2; u = fw / 10;
+  buildBackdrops(); buildSprites(); initStars();
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 100));
+
+/* ---------- pre-rendered art ---------- */
+function glowSprite(rgb, size){
+  const c = mk(size, size), g = c.getContext('2d'), h = size / 2;
+  const gr = g.createRadialGradient(h, h, 0, h, h, h);
+  gr.addColorStop(0, 'rgba(' + rgb + ',1)'); gr.addColorStop(0.25, 'rgba(' + rgb + ',0.55)'); gr.addColorStop(0.6, 'rgba(' + rgb + ',0.14)'); gr.addColorStop(1, 'rgba(' + rgb + ',0)');
+  g.fillStyle = gr; g.fillRect(0, 0, size, size); return c;
+}
+function blobLayer(w, h, blobs, seedShift){
+  const c = mk(w, h), g = c.getContext('2d');
+  for (const b of blobs) for (const oy of [-h, 0, h]) {
+    const x = b[0] * w, y = b[1] * h + oy, r = b[2] * Math.min(w, h * 1.4);
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(' + b[3] + ',' + b[4] + ')'); gr.addColorStop(1, 'rgba(' + b[3] + ',0)');
+    g.fillStyle = gr; g.fillRect(0, y - r, w, r * 2);
+  }
+  return c;
+}
+function buildBackdrops(){
+  fogGrad = ctx.createLinearGradient(0, 0, 0, H * 0.42);
+  fogGrad.addColorStop(0, 'rgba(5,6,13,0.92)'); fogGrad.addColorStop(1, 'rgba(5,6,13,0)');
+  const vw = Math.ceil(W * 0.35), vh = Math.ceil(H * 0.35);
+  const mkVig = rgb => { const c = mk(vw, vh), g = c.getContext('2d'); const gr = g.createRadialGradient(vw / 2, vh / 2, Math.min(vw, vh) * 0.35, vw / 2, vh / 2, Math.hypot(vw, vh) * 0.55);
+    gr.addColorStop(0, 'rgba(' + rgb + ',0)'); gr.addColorStop(1, 'rgba(' + rgb + ',1)'); g.fillStyle = gr; g.fillRect(0, 0, vw, vh); return c; };
+  vigWhite = mkVig('2,3,10'); vigAmber = mkVig('255,170,40');
+  const nw = Math.ceil(W * 0.4), nh = Math.ceil(H * 0.4);
+  bgGrad = ctx.createLinearGradient(0, 0, 0, H); bgGrad.addColorStop(0, '#05060d'); bgGrad.addColorStop(1, '#0b1030');
+  // one pre-composited tile: gradient + two nebula layers (scrolls & wraps vertically)
+  bgTile = mk(nw, nh); const bg = bgTile.getContext('2d'), gg = bg.createLinearGradient(0, 0, 0, nh); gg.addColorStop(0, '#070920'); gg.addColorStop(1, '#070920');   // flat so the vertical wrap has no seam
+  bg.fillStyle = gg; bg.fillRect(0, 0, nw, nh); bg.globalCompositeOperation = 'lighter';
+  bg.drawImage(blobLayer(nw, nh, [[0.2, 0.2, 0.55, '110,60,210', 0.16], [0.85, 0.55, 0.6, '30,120,210', 0.15], [0.4, 0.85, 0.5, '200,50,160', 0.09]]), 0, 0);
+  nebB = blobLayer(nw, nh, [[0.7, 0.1, 0.4, '60,200,230', 0.10], [0.1, 0.6, 0.45, '120,80,240', 0.12], [0.6, 0.9, 0.4, '255,120,200', 0.07]]);
+}
+const PAL = []; for (let i = 0; i < 16; i++) PAL.push('hsl(228,' + (18 + i) + '%,' + (11 + i * 3.4) + '%)');
+function buildSprites(){
+  spr.cyan = glowSprite('61,245,255', 64); spr.amber = glowSprite('255,194,71', 64); spr.red = glowSprite('255,77,106', 64);
+  spr.white = glowSprite('235,245,255', 64); spr.violet = glowSprite('160,120,255', 64);
+  // ship hull: lit from the upper-left with rim light
+  const k = u * dpr, S = Math.ceil(3 * k), sc = mk(S, S), g = sc.getContext('2d');
+  g.translate(S / 2, S / 2); g.scale(k, k);
+  const L = [[0, -0.78], [-0.52, 0.52], [0, 0.28]], R = [[0, -0.78], [0.52, 0.52], [0, 0.28]];
+  const poly = (pts, fill) => { g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.fillStyle = fill; g.fill(); };
+  let gr = g.createLinearGradient(-0.5, -0.4, 0, 0.4); gr.addColorStop(0, '#f2f7ff'); gr.addColorStop(1, '#8195cc'); poly(L, gr);
+  gr = g.createLinearGradient(0, -0.3, 0.5, 0.5); gr.addColorStop(0, '#6c80b6'); gr.addColorStop(1, '#1f2850'); poly(R, gr);
+  poly([[0, -0.78], [-0.07, 0.22], [0.07, 0.22]], 'rgba(255,255,255,0.38)');
+  poly([[-0.52, 0.52], [-0.22, 0.36], [-0.34, 0.52]], 'rgba(20,28,60,0.55)'); poly([[0.52, 0.52], [0.22, 0.36], [0.34, 0.52]], 'rgba(5,8,25,0.6)');
+  g.lineJoin = 'round'; g.lineWidth = 0.035; g.strokeStyle = 'rgba(120,250,255,0.95)'; g.beginPath(); g.moveTo(0, -0.78); g.lineTo(-0.52, 0.52); g.stroke();
+  g.strokeStyle = 'rgba(61,245,255,0.35)'; g.beginPath(); g.moveTo(0, -0.78); g.lineTo(0.52, 0.52); g.stroke();
+  g.fillStyle = '#12183a'; g.fillRect(-0.24, 0.3, 0.12, 0.12); g.fillRect(0.12, 0.3, 0.12, 0.12);
+  g.beginPath(); g.ellipse(0, -0.14, 0.11, 0.22, 0, 0, TAU);
+  gr = g.createRadialGradient(-0.03, -0.22, 0.01, 0, -0.12, 0.24); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.35, '#58f2ff'); gr.addColorStop(1, '#0b2a55'); g.fillStyle = gr; g.fill();
+  g.fillStyle = '#ff4d6a'; g.beginPath(); g.arc(-0.5, 0.5, 0.045, 0, TAU); g.fill(); g.fillStyle = '#3df5ff'; g.beginPath(); g.arc(0.5, 0.5, 0.045, 0, TAU); g.fill();
+  spr.ship = sc;
+  // flame
+  const fl = mk(64, 128), f = fl.getContext('2d'); gr = f.createLinearGradient(0, 0, 0, 128);
+  gr.addColorStop(0, 'rgba(255,255,255,0.95)'); gr.addColorStop(0.25, 'rgba(120,250,255,0.8)'); gr.addColorStop(1, 'rgba(61,245,255,0)');
+  f.fillStyle = gr; f.beginPath(); f.moveTo(14, 0); f.lineTo(50, 0); f.lineTo(32, 128); f.closePath(); f.fill(); spr.flame = fl;
+  // drone
+  const dS = Math.ceil(1.6 * k), dc = mk(dS, dS), d = dc.getContext('2d'); d.translate(dS / 2, dS / 2); d.scale(k, k);
+  d.beginPath(); d.moveTo(0, 0.42); d.lineTo(0.52, -0.26); d.lineTo(0, -0.1); d.lineTo(-0.52, -0.26); d.closePath();
+  gr = d.createLinearGradient(-0.5, -0.3, 0.5, 0.4); gr.addColorStop(0, '#ff9aa9'); gr.addColorStop(0.5, '#e0304f'); gr.addColorStop(1, '#4a0f22'); d.fillStyle = gr; d.fill();
+  d.lineWidth = 0.04; d.strokeStyle = 'rgba(255,170,180,0.9)'; d.stroke();
+  d.fillStyle = '#fff'; d.beginPath(); d.arc(0, -0.06, 0.07, 0, TAU); d.fill(); spr.drone = dc;
+}
 
 /* ---------- audio (Web Audio, all synthesized) ---------- */
 let AC = null, master = null, noiseBuf = null, muted = store.get('spaceRunner.mute', '0') === '1';
@@ -56,18 +127,14 @@ function unlockAudio(){
     if (AC.state === 'suspended') AC.resume();
   } catch(e){}
 }
-function setMuted(m){
-  muted = m; store.set('spaceRunner.mute', m ? '1' : '0');
-  if (master) master.gain.setTargetAtTime(m ? 0 : 0.55, AC.currentTime, 0.02);
-}
+function setMuted(m){ muted = m; store.set('spaceRunner.mute', m ? '1' : '0'); if (master) master.gain.setTargetAtTime(m ? 0 : 0.55, AC.currentTime, 0.02); }
 function tone(f, dur, type, vol, slideTo, delay){
   if (!AC || muted) return;
   try {
     const t = AC.currentTime + (delay || 0), o = AC.createOscillator(), g = AC.createGain();
     o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
     if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02);
   } catch(e){}
 }
@@ -75,8 +142,7 @@ function noise(dur, vol, ftype, f0, f1, delay){
   if (!AC || muted || !noiseBuf) return;
   try {
     const t = AC.currentTime + (delay || 0), s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
-    s.buffer = noiseBuf; f.type = ftype; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
-    f.Q.value = 1.2;
+    s.buffer = noiseBuf; f.type = ftype; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur); f.Q.value = 1.2;
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     s.connect(f); f.connect(g); g.connect(master); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
   } catch(e){}
@@ -98,117 +164,140 @@ const vib = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch(e)
 /* ---------- state ---------- */
 let state = 'menu';            // menu | play | paused | dead
 let best = parseInt(store.get('spaceRunner.best', '0'), 10) || 0;
-let ship, objs, drones, parts, texts, t, score, wave, orbsGot, nearCount, energy, shieldOn, invuln;
-let rowTimer, midDone, interval, prevG, nextG, droneTimer, timeScale, slowT, shakeT, shakeMag, flashT, deadT, bannerT, bannerTxt;
-let streak, streakT, orbChain, orbChainT, newBest, ringFx, lastTime = 0;
+let ship, objs, drones, texts, ringFx, t, score, wave, orbsGot, nearCount, energy, shieldOn, invuln, gridOff, menuT = 0;
+let rowTimer, midDone, interval, prevG, nextG, droneTimer, timeScale, slowT, shakeT, shakeMag, flashT, amberT, zoomT, deadT, bannerT, bannerTxt;
+let streak, streakT, orbChain, orbChainT, newBest, lastTime = 0;
 const keys = { left:false, right:false };
 let ptr = null;
 
+/* tuning (v2: harder) */
+const CFG = {
+  waveLen: 12, speed0: 8.5, speedRamp: 0.18, speedMax: 24,
+  gap0: 1.7, gapPerWave: 0.11, gapMin: 0.85,
+  int0: 0.78, intPerWave: 0.04, intMin: 0.4,
+  dens0: 0.78, densPerWave: 0.03, densMax: 0.95,
+  droneWave: 2, tripleWave: 4, doubleDroneWave: 6,
+  graze: 0.38, streakCap: 6, streakWindow: 2.0, orbsForShield: 10
+};
+
+/* particle pool: fixed objects, no per-frame allocation */
+const PMAX = 420, P = []; let pn = 0, pcap = PCAPS[Q];
+for (let i = 0; i < PMAX; i++) P.push({ x:0, y:0, vx:0, vy:0, life:0, max:1, size:0.1, c:'cyan', fall:0 });
+function addP(x, y, vx, vy, life, size, c, fall){
+  if (pn >= pcap) return; const p = P[pn++];
+  p.x = x; p.y = y; p.vx = vx; p.vy = vy; p.life = life; p.max = life; p.size = size; p.c = c; p.fall = fall || 0;
+}
+function burst(x, y, n, c, spd, life, size){
+  n = Math.ceil(n * (Q === 0 ? 0.5 : 1));
+  for (let i = 0; i < n; i++) { const a = rand(0, TAU), s = rand(0.2, 1) * spd; addP(x, y, Math.cos(a) * s, Math.sin(a) * s, rand(0.5, 1) * life, (size || 0.5) * rand(0.6, 1.2), c, 0.4); }
+}
+
 function reset(){
   ship = { x:5, vx:0, tilt:0 };
-  objs = []; drones = []; parts = []; texts = [];
-  t = 0; score = 0; wave = 1; orbsGot = 0; nearCount = 0; energy = 0; shieldOn = false; invuln = 0;
-  interval = 0.95; rowTimer = 1.0; midDone = true; prevG = 5; nextG = 5; droneTimer = 5;
-  timeScale = 1; slowT = 0; shakeT = 0; shakeMag = 0; flashT = 0; deadT = 0; bannerT = 0; bannerTxt = '';
-  streak = 0; streakT = 0; orbChain = 0; orbChainT = 0; newBest = false; ringFx = [];
+  objs = []; drones = []; texts = []; ringFx = []; pn = 0;
+  t = 0; score = 0; wave = 1; orbsGot = 0; nearCount = 0; energy = 0; shieldOn = false; invuln = 0; gridOff = 0;
+  interval = CFG.int0; rowTimer = 0.7; midDone = true; prevG = 5; nextG = 5; droneTimer = 4;
+  timeScale = 1; slowT = 0; shakeT = 0; shakeMag = 0; flashT = 0; amberT = 0; zoomT = 0; deadT = 0; bannerT = 0; bannerTxt = '';
+  streak = 0; streakT = 0; orbChain = 0; orbChainT = 0; newBest = false;
 }
 reset();
 
-const speedNow = () => state === 'menu' ? 4 : Math.min(18, 6.5 + t * 0.1);
+const speedNow = () => state === 'menu' ? 4 : Math.min(CFG.speedMax, CFG.speed0 + t * CFG.speedRamp);
 const shipY = () => H / u * 0.8;
 const maxLat = () => 13 + 0.15 * (speedNow() - 6.5);
-const gapHalf = () => Math.max(1.15, 2.3 - wave * 0.1);
-const SHIP_R = 0.36, GRAZE = 0.6;
+const gapHalf = () => Math.max(CFG.gapMin, CFG.gap0 - (wave - 1) * CFG.gapPerWave);
+const SHIP_R = 0.36;
 
 /* ---------- spawning ---------- */
 function addAsteroid(x, y, r){
-  const n = 9, pts = [];
-  for (let i = 0; i < n; i++) pts.push(rand(0.72, 1.0));
-  objs.push({ k:'a', x, y, r, cr:r * 0.8, rot:rand(0, TAU), vr:rand(-1, 1), pts, minD:99, counted:false });
+  const n = 10, rad = [], bump = [];
+  for (let i = 0; i < n; i++) { rad.push(rand(0.72, 1.0)); bump.push(rand(-0.16, 0.16)); }
+  objs.push({ k:'a', x, y, r, cr:r * 0.8, rot:rand(0, TAU), vr:rand(-1.1, 1.1), rad, bump, minD:99, counted:false });
 }
 function addOrb(x, y){ objs.push({ k:'o', x, y, r:0.3, ph:rand(0, TAU) }); }
 function addBolt(x, y, vy){ objs.push({ k:'b', x, y, r:0.13, cr:0.2, vy, minD:99, counted:false }); }
 
 function spawnRow(){
   const gh = gapHalf(), g = nextG, baseY = -3;
-  const dens = Math.min(0.92, 0.55 + wave * 0.04);
+  const dens = Math.min(CFG.densMax, CFG.dens0 + (wave - 1) * CFG.densPerWave);
   let x = rand(0.1, 0.8);
   while (x < 9.9) {
     const r = rand(0.4, 1.0);
     if (Math.abs(x - g) > gh + r * 0.8 + 0.15 && Math.random() < dens) addAsteroid(x, baseY + rand(-0.7, 0.7), r);
-    x += rand(1.0, 1.9);
+    x += rand(0.95, 1.7);
   }
   if (Math.random() < 0.3) addOrb(g + (Math.random() < 0.5 ? -1 : 1) * (gh - 0.2), baseY);
   prevG = g;
-  const maxShift = maxLat() * interval * 0.6;
+  const maxShift = Math.max(1.0, maxLat() * (interval - 0.12) * 0.8 - gh);   // reachable even from the far edge of the previous gap
   nextG = clamp(g + rand(-1, 1) * maxShift, gh + 0.35, 10 - gh - 0.35);
   midDone = false;
 }
 function spawnMid(){
-  const gh = gapHalf(), k = Math.random() < 0.7 ? 3 : 2;
-  for (let i = 0; i < k; i++) {
-    const frac = 0.3 + 0.4 * (k === 1 ? 0 : i / (k - 1));
-    addOrb(nextG + (prevG - nextG) * frac, -3 - (k - 1) * 0.9 + i * 0.9);
+  const gh = gapHalf();
+  if (Math.random() < 0.75) {
+    const k = Math.random() < 0.6 ? 3 : 2;
+    for (let i = 0; i < k; i++) {
+      const frac = 0.3 + 0.4 * (k === 1 ? 0 : i / (k - 1));
+      addOrb(nextG + (prevG - nextG) * frac, -3 - (k - 1) * 0.9 + i * 0.9);
+    }
   }
-  if (wave >= 2 && Math.random() < Math.min(0.7, 0.1 * wave)) {
+  if (Math.random() < Math.min(0.95, 0.4 + 0.1 * wave)) {
     const mid = (prevG + nextG) / 2;
     for (let tries = 0; tries < 8; tries++) {
-      const x = rand(0.5, 9.5), r = rand(0.3, 0.5);
+      const x = rand(0.5, 9.5), r = rand(0.3, 0.55);
       if (Math.abs(x - prevG) > gh + 0.6 && Math.abs(x - nextG) > gh + 0.6 && Math.abs(x - mid) > gh + 0.6) { addAsteroid(x, -3, r); break; }
     }
   }
   midDone = true;
 }
-function spawnDrone(offset){
-  drones.push({ x:clamp(ship.x + (offset || rand(-2.5, 2.5)), 1, 9), y:-1.5, t:0, lock:null, fired:false, warned:false });
-}
+function spawnDrone(offset){ drones.push({ x:clamp(ship.x + (offset || rand(-2.5, 2.5)), 1, 9), y:-1.5, t:0, lock:null, fired:false, warned:false }); }
 
 /* ---------- fx ---------- */
-function burst(x, y, n, color, spd, life){
-  for (let i = 0; i < n && parts.length < 500; i++) {
-    const a = rand(0, TAU), s = rand(0.2, 1) * spd;
-    parts.push({ x, y, vx:Math.cos(a) * s, vy:Math.sin(a) * s, life:rand(0.5, 1) * life, max:life, size:rand(0.05, 0.14), color });
-  }
-}
-function floatText(x, y, txt, color, big){ texts.push({ x, y, txt, color, life:1.0, big:!!big }); }
+function floatText(x, y, txt, color, big){ if (texts.length < 12) texts.push({ x, y, txt, color, life:1.0, big:!!big }); }
 function shake(mag, dur){ if (mag >= shakeMag || shakeT <= 0) { shakeMag = mag; shakeT = dur; } }
+function ring(x, y, r, life, color, grow){ if (ringFx.length < 8) ringFx.push({ x, y, r, life, max:life, color, grow }); }
 
 /* ---------- game flow ---------- */
-function start(){
-  unlockAudio(); reset(); state = 'play'; sfx.ui();
-}
+function start(){ unlockAudio(); reset(); state = 'play'; sfx.ui(); }
 function pause(){ if (state === 'play') { state = 'paused'; ptr = null; } }
 function resume(){ if (state === 'paused') { state = 'play'; lastTime = performance.now(); sfx.ui(); } }
 function die(){
   state = 'dead'; deadT = 0; ptr = null;
-  sfx.hit(); vib(80); shake(0.5, 0.5); flashT = 0.25;
-  burst(ship.x, shipY(), 50, C.cyan, 9, 1.1); burst(ship.x, shipY(), 30, C.ink, 6, 0.8); burst(ship.x, shipY(), 20, C.amber, 7, 0.9);
+  sfx.hit(); vib(80); shake(0.5, 0.6); flashT = 0.3; zoomT = 0.3;
+  const y = shipY();
+  burst(ship.x, y, 40, 'cyan', 9, 1.1, 0.8); burst(ship.x, y, 26, 'white', 6, 0.8, 0.5); burst(ship.x, y, 22, 'amber', 8, 1.0, 0.7); burst(ship.x, y, 10, 'red', 5, 0.9, 0.6);
+  ring(ship.x, y, 0.5, 0.6, '#ffc247', 16); ring(ship.x, y, 0.3, 0.45, '#3df5ff', 10);
   const s = Math.floor(score);
   if (s > best) { best = s; newBest = true; store.set('spaceRunner.best', String(best)); }
 }
-function takeHit(o){
+function takeHit(){
   if (invuln > 0) return;
   if (shieldOn) {
-    shieldOn = false; energy = 0; invuln = 1.2; sfx.pop(); vib(40); shake(0.35, 0.35); flashT = 0.12; slowT = 0.35;
-    ringFx.push({ x:ship.x, y:shipY(), r:0.5, life:0.5, color:C.cyan, grow:14 });
-    for (const q of objs) if ((q.k === 'a' || q.k === 'b') && Math.hypot(q.x - ship.x, q.y - shipY()) < 3.6) { q.dead = true; burst(q.x, q.y, 10, C.dim, 5, 0.7); }
+    shieldOn = false; energy = 0; invuln = 1.0; sfx.pop(); vib(40); shake(0.35, 0.4); flashT = 0.14; slowT = 0.35; zoomT = 0.2;
+    ring(ship.x, shipY(), 0.5, 0.5, '#3df5ff', 16);
+    for (const q of objs) if ((q.k === 'a' || q.k === 'b') && Math.hypot(q.x - ship.x, q.y - shipY()) < 3.6) { q.dead = true; burst(q.x, q.y, 10, 'amber', 5, 0.7, 0.6); }
     floatText(ship.x, shipY() - 1.4, 'SHIELD BREAK', C.cyan, false);
   } else die();
 }
 
 /* ---------- update ---------- */
 function update(rdt){
-  // time scale: slow-mo on near-miss / shield break
   if (slowT > 0) { slowT -= rdt; timeScale = lerp(timeScale, 0.45, 1 - Math.exp(-30 * rdt)); }
   else timeScale = lerp(timeScale, 1, 1 - Math.exp(-8 * rdt));
-  const dt = rdt * timeScale;
-  const sp = speedNow();
+  const dt = rdt * timeScale, sp = speedNow();
   stepStars(dt, sp);
-
+  gridOff += sp * dt;
+  menuT += rdt;
   if (shakeT > 0) shakeT -= rdt;
   if (flashT > 0) flashT -= rdt;
+  if (amberT > 0) amberT -= rdt;
+  if (zoomT > 0) zoomT -= rdt;
   if (bannerT > 0) bannerT -= rdt;
-  for (let i = parts.length - 1; i >= 0; i--) { const p = parts[i]; p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt + (p.fall ? sp * dt : 0); if (p.life <= 0) parts.splice(i, 1); }
+  for (let i = pn - 1; i >= 0; i--) {
+    const p = P[i]; p.life -= dt;
+    if (p.life <= 0) { const tmp = P[i]; P[i] = P[pn - 1]; P[pn - 1] = tmp; pn--; continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt + p.fall * sp * dt;
+  }
   for (let i = texts.length - 1; i >= 0; i--) { const q = texts[i]; q.life -= rdt * 0.9; q.y -= rdt * 1.2; if (q.life <= 0) texts.splice(i, 1); }
   for (let i = ringFx.length - 1; i >= 0; i--) { const r = ringFx[i]; r.life -= rdt; r.r += r.grow * rdt; if (r.life <= 0) ringFx.splice(i, 1); }
 
@@ -216,13 +305,13 @@ function update(rdt){
   if (state !== 'play') return;
 
   t += dt;
-  const newWave = 1 + Math.floor(t / 16);
+  const newWave = 1 + Math.floor(t / CFG.waveLen);
   if (newWave > wave) {
     wave = newWave; bannerT = 1.6; bannerTxt = 'WAVE ' + wave; score += 50 * wave; sfx.wave(); shake(0.12, 0.2);
     floatText(ship.x, shipY() - 2, '+' + 50 * wave, C.amber, false);
   }
   score += sp * dt * 2;
-  interval = Math.max(0.5, 1.0 - wave * 0.04);
+  interval = Math.max(CFG.intMin, CFG.int0 - (wave - 1) * CFG.intPerWave);
   if (streakT > 0) { streakT -= dt; if (streakT <= 0) streak = 0; }
   if (orbChainT > 0) { orbChainT -= dt; if (orbChainT <= 0) orbChain = 0; }
   if (invuln > 0) invuln -= dt;
@@ -233,10 +322,8 @@ function update(rdt){
   const dir = (keys.left ? -1 : 0) + (keys.right ? 1 : 0);
   if (dir !== 0) { desired = dir * mv; k = 11; }
   else if (ptr) {
-    if (ptr.drag) {
-      const tx = clamp(ptr.x0 + (ptr.px - ptr.sx) / u * 1.25, 0.5, 9.5);
-      desired = clamp((tx - ship.x) * 14, -mv * 1.5, mv * 1.5); k = 20;
-    } else if (now - ptr.t0 > 110) { desired = ptr.side * mv; k = 11; }
+    if (ptr.drag) { const tx = clamp(ptr.x0 + (ptr.px - ptr.sx) / u * 1.25, 0.5, 9.5); desired = clamp((tx - ship.x) * 14, -mv * 1.5, mv * 1.5); k = 20; }
+    else if (now - ptr.t0 > 110) { desired = ptr.side * mv; k = 11; }
   }
   ship.vx += (desired - ship.vx) * (1 - Math.exp(-k * dt));
   ship.x += ship.vx * dt;
@@ -244,34 +331,33 @@ function update(rdt){
   if (ship.x > 9.5) { ship.x = 9.5; if (ship.vx > 0) ship.vx = 0; }
   ship.tilt = lerp(ship.tilt, clamp(ship.vx / mv, -1, 1) * 0.4, 1 - Math.exp(-14 * dt));
   const sy = shipY();
-  // engine trail
-  for (let i = 0; i < 2; i++) parts.push({ x:ship.x + rand(-0.12, 0.12), y:sy + 0.45, vx:rand(-0.3, 0.3) - ship.vx * 0.05, vy:rand(2, 4) + sp * 0.2, life:0.35, max:0.35, size:rand(0.06, 0.12), color:C.cyan });
+  // engine trail (glow particles)
+  addP(ship.x + rand(-0.1, 0.1), sy + 0.5, rand(-0.25, 0.25) - ship.vx * 0.05, rand(3, 5) + sp * 0.25, 0.4, rand(0.5, 0.8), 'cyan', 0);
+  if (Q > 0) addP(ship.x + rand(-0.06, 0.06), sy + 0.45, rand(-0.15, 0.15), rand(2, 4) + sp * 0.2, 0.22, rand(0.25, 0.4), 'white', 0);
 
   // spawning
   rowTimer -= dt;
   if (!midDone && rowTimer <= interval / 2) spawnMid();
   if (rowTimer <= 0) { spawnRow(); rowTimer += interval; }
-  if (wave >= 3) {
+  if (wave >= CFG.droneWave) {
     droneTimer -= dt;
     if (droneTimer <= 0) {
-      spawnDrone(); if (wave >= 8 && Math.random() < 0.5) spawnDrone((Math.random() < 0.5 ? -1 : 1) * rand(3, 4.5));
-      droneTimer = Math.max(2.4, 6.5 - wave * 0.4) + rand(0, 1.5);
+      spawnDrone(); if (wave >= CFG.doubleDroneWave && Math.random() < 0.5) spawnDrone((Math.random() < 0.5 ? -1 : 1) * rand(3, 4.5));
+      droneTimer = Math.max(1.4, 4.2 - wave * 0.35) + rand(0, 1.2);
     }
   }
-  // drones
+  // drones: enter -> telegraph (tracks you) -> lock -> fire -> leave
   for (let i = drones.length - 1; i >= 0; i--) {
     const d = drones[i]; d.t += dt;
-    if (d.t < 0.4) d.y = lerp(d.y, 1.2, 1 - Math.exp(-10 * dt));
-    else if (d.t < 1.1) {
+    if (d.t < 0.95) {
       d.y = lerp(d.y, 1.2, 1 - Math.exp(-10 * dt));
-      if (d.t < 0.8) d.x += (clamp(ship.x, 1, 9) - d.x) * (1 - Math.exp(-5 * dt));
-      else d.lock = d.x;
-      if (!d.warned && d.t > 0.4) { d.warned = true; sfx.warn(); }
+      if (d.t < 0.6) d.x += (clamp(ship.x, 1, 9) - d.x) * (1 - Math.exp(-5 * dt)); else d.lock = d.x;
+      if (!d.warned && d.t > 0.3) { d.warned = true; sfx.warn(); }
     } else {
       if (!d.fired) {
         d.fired = true; sfx.fire();
-        const bv = 19 + sp * 0.5, xs = wave >= 6 ? [-2.4, 0, 2.4] : [0];
-        for (const o of xs) addBolt(clamp(d.x + o, 0.3, 9.7), d.y + 0.4, bv);
+        const bv = 21 + sp * 0.5, xs = wave >= CFG.tripleWave ? [-2.4, 0, 2.4] : [0];
+        for (const o of xs) { addBolt(clamp(d.x + o, 0.3, 9.7), d.y + 0.4, bv); burst(d.x + o, d.y + 0.5, 4, 'red', 3, 0.3, 0.4); }
       }
       d.y -= 14 * dt;
       if (d.y < -3) drones.splice(i, 1);
@@ -287,215 +373,275 @@ function update(rdt){
     if (o.k === 'o') {
       o.ph += dt * 4;
       const dx = sx - o.x, dy = sy - o.y, dist = Math.hypot(dx, dy);
-      if (dist < 1.7 && dist > 0.001) { const pull = (1.7 - dist) * 9 * dt; o.x += dx / dist * pull; o.y += dy / dist * pull; }
+      if (dist < 1.3 && dist > 0.001) { const pull = (1.3 - dist) * 9 * dt; o.x += dx / dist * pull; o.y += dy / dist * pull; }
       if (dist < 0.8) { collectOrb(o); objs.splice(i, 1); }
       continue;
     }
+    if (o.k === 'b' && Q > 0 && Math.random() < 0.6) addP(o.x + rand(-0.05, 0.05), o.y - 0.7, 0, rand(1, 3), 0.25, 0.4, 'red', 0);
     const oy = o.k === 'b' ? o.y - 0.35 : o.y;
     const d = Math.hypot(o.x - sx, oy - sy) - o.cr - SHIP_R;
-    if (d <= 0) { o.dead = true; burst(o.x, o.y, 8, o.k === 'b' ? C.red : C.dim, 4, 0.5); takeHit(o); if (state === 'dead') return; continue; }
-    if (d < GRAZE && d < o.minD) o.minD = d;
-    if (!o.counted && o.minD < GRAZE && oy > sy + o.cr + 0.4) { o.counted = true; nearMiss(o); }
+    if (d <= 0) { o.dead = true; burst(o.x, o.y, 8, o.k === 'b' ? 'red' : 'white', 4, 0.5, 0.5); takeHit(); if (state === 'dead') return; continue; }
+    if (d < CFG.graze && d < o.minD) o.minD = d;
+    if (!o.counted && o.minD < CFG.graze && oy > sy + o.cr + 0.4) { o.counted = true; nearMiss(o); }
   }
 }
 function collectOrb(o){
   orbsGot++; orbChain = Math.min(orbChain + 1, 7); orbChainT = 1.1;
   score += 10; sfx.orb(orbChain - 1);
-  burst(o.x, o.y, 8, C.cyan, 3.5, 0.45);
+  burst(o.x, o.y, 9, 'cyan', 4, 0.5, 0.7); addP(o.x, o.y, 0, 0, 0.25, 2.2, 'white', 0);
   floatText(o.x, o.y - 0.5, '+10', C.cyan, false);
   if (!shieldOn) {
-    energy += 0.125;
-    if (energy >= 1) { energy = 1; shieldOn = true; sfx.shield(); floatText(ship.x, shipY() - 1.6, 'SHIELD UP', C.cyan, true); ringFx.push({ x:ship.x, y:shipY(), r:0.4, life:0.45, color:C.cyan, grow:6 }); }
+    energy += 1 / CFG.orbsForShield;
+    if (energy >= 0.999) { energy = 1; shieldOn = true; sfx.shield(); floatText(ship.x, shipY() - 1.6, 'SHIELD UP', C.cyan, true); ring(ship.x, shipY(), 0.4, 0.45, '#3df5ff', 6); }
   }
 }
 function nearMiss(o){
-  nearCount++; streak = streakT > 0 ? Math.min(streak + 1, 8) : 1; streakT = 2.6;
+  nearCount++; streak = streakT > 0 ? Math.min(streak + 1, CFG.streakCap) : 1; streakT = CFG.streakWindow;
   const bonus = 25 * streak; score += bonus;
-  sfx.near(streak); vib(12); slowT = 0.14; shake(0.1, 0.12);
-  ringFx.push({ x:ship.x, y:shipY(), r:0.5, life:0.4, color:C.amber, grow:5 });
-  floatText(ship.x + (o.x > ship.x ? -1.2 : 1.2), shipY() - 0.8, 'CLOSE +' + bonus + (streak > 1 ? '  x' + streak : ''), C.amber, true);
-  burst(ship.x + (o.x > ship.x ? 0.3 : -0.3), shipY(), 6, C.amber, 3, 0.35);
+  sfx.near(streak); vib(12); slowT = 0.14; shake(0.1, 0.14); amberT = 0.25; zoomT = 0.14;
+  ring(ship.x, shipY(), 0.5, 0.4, '#ffc247', 5);
+  const side = o.x > ship.x ? -1 : 1;
+  floatText(ship.x + side * 1.2, shipY() - 0.8, 'CLOSE +' + bonus + (streak > 1 ? '  x' + streak : ''), C.amber, true);
+  for (let i = 0; i < 9; i++) addP(ship.x - side * 0.3, shipY() + rand(-0.4, 0.4), -side * rand(2, 6), rand(-2, 3), rand(0.25, 0.5), rand(0.35, 0.7), 'amber', 0);
 }
 
-/* ---------- starfield ---------- */
+/* ---------- starfield (3 parallax layers) ---------- */
 let stars = [];
 function initStars(){
   stars = [];
-  const n = Math.round(W * H / 6000);
-  for (let i = 0; i < n; i++) { const l = Math.random(); stars.push({ x:Math.random() * W, y:Math.random() * H, z:0.15 + l * l * 0.85 }); }
+  const n = Math.round(W * H / 5200 * (Q === 0 ? 0.5 : 1));
+  const layers = [[0.55, 0.18], [0.3, 0.45], [0.15, 0.9]];
+  layers.forEach((l, li) => { for (let i = 0, c = Math.round(n * l[0]); i < c; i++) stars.push({ x:Math.random() * W, y:Math.random() * H, z:l[1], l:li }); });
 }
-function stepStars(dt, sp){
-  for (const s of stars) { s.y += sp * u * s.z * 0.55 * dt; if (s.y > H + 20) { s.y = -20; s.x = Math.random() * W; } }
-}
+function stepStars(dt, sp){ for (const s of stars) { s.y += sp * u * s.z * 0.5 * dt; if (s.y > H + 20) { s.y = -20; s.x = Math.random() * W; } } }
+
+/* ---------- projection (pseudo-3D: far objects shrink toward a vanishing point at top centre) ---------- */
+const T0 = 0.62;
+let SY = 10;
+function sc(y){ const k = (y + 3) / (SY + 3); return T0 + (1 - T0) * (k < 0 ? 0 : k > 1.3 ? 1.3 : k); }
+const projX = (x, y) => cxp + (x - 5) * u * sc(y);
 
 /* ---------- draw ---------- */
-function drawShip(x, y, tilt){
-  const sp = speedNow();
-  ctx.save(); ctx.translate(x, y); ctx.rotate(tilt);
-  // engine flame
-  const fl = 0.45 + Math.random() * 0.25 + sp * 0.02;
-  ctx.fillStyle = 'rgba(61,245,255,0.85)';
-  ctx.beginPath(); ctx.moveTo(-0.14, 0.3); ctx.lineTo(0, 0.3 + fl); ctx.lineTo(0.14, 0.3); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = C.ink;
-  ctx.beginPath(); ctx.moveTo(0, -0.62); ctx.lineTo(0.42, 0.45); ctx.lineTo(0, 0.25); ctx.lineTo(-0.42, 0.45); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = C.cyan;
-  ctx.beginPath(); ctx.moveTo(0, -0.3); ctx.lineTo(0.12, 0.1); ctx.lineTo(-0.12, 0.1); ctx.closePath(); ctx.fill();
-  ctx.restore();
-}
+const VX = new Float32Array(10), VY = new Float32Array(10), AC_ = new Float32Array(10), AS_ = new Float32Array(10);
+for (let i = 0; i < 10; i++) { AC_[i] = Math.cos(i / 10 * TAU); AS_[i] = Math.sin(i / 10 * TAU); }
 function drawAsteroid(o){
-  ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(o.rot);
-  ctx.beginPath();
-  const n = o.pts.length;
-  for (let i = 0; i < n; i++) { const a = i / n * TAU, rr = o.r * o.pts[i]; i ? ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); }
-  ctx.closePath(); ctx.fillStyle = C.rock; ctx.fill();
-  ctx.lineWidth = 0.07; ctx.lineJoin = 'round'; ctx.strokeStyle = '#8f99c4'; ctx.stroke();
-  ctx.restore();
-}
-function drawWorld(){
-  const sp = speedNow(), sy = shipY(), vh = H / u;
-  // field backing + edge rails
-  if (W > fw + 2) { ctx.fillStyle = 'rgba(120,140,255,0.03)'; ctx.fillRect(0, 0, 10, vh); }
-  ctx.strokeStyle = 'rgba(61,245,255,0.22)'; ctx.lineWidth = 0.05; ctx.setLineDash([0.6, 0.9]);
-  ctx.lineDashOffset = -(t * sp * 0.6 + (state === 'menu' ? performance.now() / 1000 * 2 : 0)) % 1.5;
-  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, vh); ctx.moveTo(10, 0); ctx.lineTo(10, vh); ctx.stroke(); ctx.setLineDash([]);
-  // drone telegraphs
-  for (const d of drones) {
-    if (d.t > 0.4 && !d.fired) {
-      const locked = d.t >= 0.8, a = locked ? 0.55 + 0.25 * Math.sin(d.t * 50) : 0.18 + (d.t - 0.4) * 0.5;
-      const tri = wave >= 6 ? [-2.4, 0, 2.4] : [0];
-      ctx.strokeStyle = 'rgba(255,77,106,' + clamp(a, 0, 1) + ')'; ctx.lineWidth = locked ? 0.1 : 0.05;
-      for (const o of tri) { const lx = clamp(d.x + o, 0.3, 9.7); ctx.beginPath(); ctx.moveTo(lx, d.y + 0.3); ctx.lineTo(lx, vh); ctx.stroke(); }
-    }
+  const s = sc(o.y), sx = projX(o.x, o.y), sy = o.y * u, k = u * s * o.r;
+  const fade = clamp((o.y + 3) / 5, 0, 1);
+  const n = o.rad.length, cs = Math.cos(o.rot), sn = Math.sin(o.rot);
+  const LA = -2.35, lx = Math.cos(LA), ly = Math.sin(LA);
+  const cX = sx + lx * 0.2 * k, cY = sy + ly * 0.2 * k;
+  ctx.globalAlpha = 0.35 + 0.65 * fade;
+  for (let i = 0; i < n; i++) { const rr = o.rad[i], bx = AC_[i] * rr, by = AS_[i] * rr; VX[i] = sx + (bx * cs - by * sn) * k; VY[i] = sy + (bx * sn + by * cs) * k; }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, na = o.rot + (i + 0.5) / n * TAU;
+    const lum = 0.5 + 0.5 * Math.cos(na - LA);
+    ctx.fillStyle = PAL[clamp(Math.floor((lum * 0.78 + o.bump[i] + 0.08) * 16), 0, 15)];
+    ctx.beginPath(); ctx.moveTo(cX, cY); ctx.lineTo(VX[i], VY[i]); ctx.lineTo(VX[j], VY[j]); ctx.closePath(); ctx.fill();
   }
-  // objects
-  for (const o of objs) {
-    if (o.k === 'a') drawAsteroid(o);
-    else if (o.k === 'o') {
-      const pulse = 1 + Math.sin(o.ph) * 0.12;
-      ctx.fillStyle = 'rgba(61,245,255,0.16)'; ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 2 * pulse, 0, TAU); ctx.fill();
-      ctx.fillStyle = C.cyan; ctx.beginPath(); ctx.arc(o.x, o.y, o.r * pulse, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(o.x - 0.07, o.y - 0.07, o.r * 0.3, 0, TAU); ctx.fill();
-    } else {
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(255,77,106,0.35)'; ctx.lineWidth = 0.34; ctx.beginPath(); ctx.moveTo(o.x, o.y - 1.0); ctx.lineTo(o.x, o.y); ctx.stroke();
-      ctx.strokeStyle = C.red; ctx.lineWidth = 0.18; ctx.beginPath(); ctx.moveTo(o.x, o.y - 0.7); ctx.lineTo(o.x, o.y); ctx.stroke();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 0.07; ctx.beginPath(); ctx.moveTo(o.x, o.y - 0.3); ctx.lineTo(o.x, o.y); ctx.stroke();
-      ctx.lineCap = 'butt';
-    }
-  }
-  // drones
-  for (const d of drones) {
-    ctx.save(); ctx.translate(d.x, d.y);
-    ctx.fillStyle = C.red; ctx.beginPath(); ctx.moveTo(0, 0.4); ctx.lineTo(0.45, -0.25); ctx.lineTo(0, -0.1); ctx.lineTo(-0.45, -0.25); ctx.closePath(); ctx.fill();
-    ctx.restore();
-  }
-  // particles
-  for (const p of parts) {
-    ctx.globalAlpha = clamp(p.life / p.max, 0, 1); ctx.fillStyle = p.color;
-    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  // lit-edge rim + outline
+  ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(1, k * 0.07);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, na = o.rot + (i + 0.5) / n * TAU, lum = 0.5 + 0.5 * Math.cos(na - LA);
+    ctx.strokeStyle = 'rgba(' + (120 + lum * 110 | 0) + ',' + (140 + lum * 100 | 0) + ',255,' + (0.18 + lum * 0.5).toFixed(2) + ')';
+    ctx.beginPath(); ctx.moveTo(VX[i], VY[i]); ctx.lineTo(VX[j], VY[j]); ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  // ring effects
-  for (const r of ringFx) { ctx.globalAlpha = clamp(r.life * 2.2, 0, 1); ctx.strokeStyle = r.color; ctx.lineWidth = 0.08; ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, TAU); ctx.stroke(); }
+}
+function drawBackground(sp){
+  if (Q >= 1) {
+    const oA = (gridOff * u * 0.02) % H; ctx.drawImage(bgTile, 0, oA - H, W, H); ctx.drawImage(bgTile, 0, oA, W, H);
+    if (Q >= 2) { const oB = (gridOff * u * 0.05) % H; ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(nebB, 0, oB - H, W, H); ctx.drawImage(nebB, 0, oB, W, H); ctx.globalCompositeOperation = 'source-over'; }
+  } else { ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, W, H); }
+  // stars: 3 layers, one path each; parallax shifts with the ship
+  const par = -(ship.x - 5) * u * 0.06;
+  for (let L = 0; L < 3; L++) {
+    ctx.beginPath();
+    let z = 0;
+    for (const s of stars) {
+      if (s.l !== L) continue; z = s.z;
+      let x = (s.x + par * s.z) % W; if (x < 0) x += W;
+      if (L === 0) ctx.rect(x, s.y, 1.2, 1.2);
+      else { const len = clamp(sp * s.z * (L === 1 ? 0.7 : 1.1), 0.8, 18); ctx.moveTo(x, s.y); ctx.lineTo(x, s.y - len); }
+    }
+    if (L === 0) { ctx.fillStyle = 'rgba(150,165,225,0.55)'; ctx.fill(); }
+    else { ctx.strokeStyle = L === 1 ? 'rgba(160,185,255,0.55)' : 'rgba(225,240,255,0.85)'; ctx.lineWidth = L === 1 ? 1 : 1.6; ctx.stroke(); }
+  }
+}
+function drawCorridor(vh){
+  const y0 = -3, y1 = vh + 1, s0 = sc(y0), s1 = sc(y1);
+  // faint floor
+  ctx.fillStyle = 'rgba(70,100,220,0.045)'; ctx.beginPath();
+  ctx.moveTo(cxp - 5 * u * s0, y0 * u); ctx.lineTo(cxp + 5 * u * s0, y0 * u); ctx.lineTo(cxp + 5 * u * s1, y1 * u); ctx.lineTo(cxp - 5 * u * s1, y1 * u); ctx.closePath(); ctx.fill();
+  ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(90,140,255,0.13)'; ctx.beginPath();
+  for (let gx = 2; gx <= 8; gx += 2) { ctx.moveTo(cxp + (gx - 5) * u * s0, y0 * u); ctx.lineTo(cxp + (gx - 5) * u * s1, y1 * u); }
+  const sp2 = 2.5, off = gridOff % sp2;
+  for (let y = y0 + off; y < y1; y += sp2) { const s = sc(y); ctx.moveTo(cxp - 5 * u * s, y * u); ctx.lineTo(cxp + 5 * u * s, y * u); }
+  ctx.stroke();
+  // rails
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.strokeStyle = 'rgba(61,245,255,0.38)'; ctx.lineWidth = 2; ctx.beginPath();
+  ctx.moveTo(cxp - 5 * u * s0, y0 * u); ctx.lineTo(cxp - 5 * u * s1, y1 * u); ctx.moveTo(cxp + 5 * u * s0, y0 * u); ctx.lineTo(cxp + 5 * u * s1, y1 * u); ctx.stroke();
+  if (Q >= 1) for (let y = y0 + (gridOff * 1.6) % 5; y < y1; y += 5) { const s = sc(y), a = 0.35 + 0.5 * clamp((y + 3) / 12, 0, 1), z = u * 1.3 * s; ctx.globalAlpha = a;
+    ctx.drawImage(spr.cyan, cxp - 5 * u * s - z / 2, y * u - z / 2, z, z); ctx.drawImage(spr.cyan, cxp + 5 * u * s - z / 2, y * u - z / 2, z, z); }
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+}
+function drawGlow(name, x, y, size, a){ ctx.globalAlpha = a; ctx.drawImage(spr[name], x - size / 2, y - size / 2, size, size); }
+function drawWorld(){
+  const sp = speedNow(), vh = H / u, sy = shipY();
+  drawCorridor(vh);
+  // drone telegraphs
+  ctx.globalCompositeOperation = 'lighter';
+  for (const d of drones) {
+    if (d.t > 0.3 && !d.fired) {
+      const locked = d.t >= 0.6, a = locked ? 0.55 + 0.25 * Math.sin(d.t * 50) : 0.15 + (d.t - 0.3) * 0.7;
+      ctx.strokeStyle = 'rgba(255,77,106,' + clamp(a, 0, 1) + ')'; ctx.lineWidth = locked ? 3 : 1.5; ctx.beginPath();
+      const xs = wave >= CFG.tripleWave ? [-2.4, 0, 2.4] : [0];
+      for (const o of xs) { const lx = clamp(d.x + o, 0.3, 9.7); ctx.moveTo(projX(lx, d.y), d.y * u + 10); ctx.lineTo(projX(lx, vh + 1), (vh + 1) * u); }
+      ctx.stroke();
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  // far -> near so closer things overdraw (objs is oldest/nearest first)
+  for (let i = objs.length - 1; i >= 0; i--) {
+    const o = objs[i];
+    if (o.k === 'a') drawAsteroid(o);
+  }
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = objs.length - 1; i >= 0; i--) {
+    const o = objs[i], s = sc(o.y), x = projX(o.x, o.y), y = o.y * u;
+    if (o.k === 'o') {
+      const pulse = 1 + Math.sin(o.ph) * 0.12, fade = clamp((o.y + 3) / 4, 0.3, 1);
+      drawGlow('cyan', x, y, u * s * 2.2 * pulse, 0.55 * fade); drawGlow('white', x, y, u * s * 0.75 * pulse, 0.95 * fade);
+      if (Q >= 1) { ctx.globalAlpha = 0.5 * fade; ctx.strokeStyle = '#7ffbff'; ctx.lineWidth = Math.max(1, u * s * 0.04); ctx.beginPath(); ctx.ellipse(x, y, u * s * 0.4, u * s * 0.4 * Math.abs(Math.cos(o.ph * 0.5)) + 1, 0, 0, TAU); ctx.stroke(); }
+    } else if (o.k === 'b') {
+      ctx.globalAlpha = 1; ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(255,77,106,0.45)'; ctx.lineWidth = u * s * 0.4; ctx.beginPath(); ctx.moveTo(x, y - u * s * 1.2); ctx.lineTo(x, y); ctx.stroke();
+      ctx.strokeStyle = '#ff5a76'; ctx.lineWidth = u * s * 0.2; ctx.beginPath(); ctx.moveTo(x, y - u * s * 0.8); ctx.lineTo(x, y); ctx.stroke();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = u * s * 0.08; ctx.beginPath(); ctx.moveTo(x, y - u * s * 0.35); ctx.lineTo(x, y); ctx.stroke(); ctx.lineCap = 'butt';
+      drawGlow('red', x, y, u * s * 1.2, 0.8);
+    }
+  }
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  // drones
+  for (const d of drones) { const s = sc(d.y), x = projX(d.x, d.y), z = 1.6 * u * s; ctx.drawImage(spr.drone, x - z / 2, d.y * u - z / 2, z, z); }
+  // particles (additive glow sprites)
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < pn; i++) {
+    const p = P[i], s = sc(p.y), a = clamp(p.life / p.max, 0, 1), z = p.size * u * s * (0.5 + 0.5 * a);
+    ctx.globalAlpha = a * 0.9; ctx.drawImage(spr[p.c], projX(p.x, p.y) - z / 2, p.y * u - z / 2, z, z);
+  }
+  ctx.globalAlpha = 1;
+  // rings
+  for (const r of ringFx) { ctx.globalAlpha = clamp(r.life / r.max, 0, 1) * 0.9; ctx.strokeStyle = r.color; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(projX(r.x, r.y), r.y * u, r.r * u, 0, TAU); ctx.stroke(); }
   ctx.globalAlpha = 1;
   // ship
   if (state !== 'dead') {
-    const blink = invuln > 0 && Math.floor(performance.now() / 70) % 2 === 0;
-    if (!blink) drawShip(ship.x, sy, ship.tilt);
-    if (shieldOn) {
-      ctx.strokeStyle = 'rgba(61,245,255,' + (0.55 + 0.25 * Math.sin(performance.now() / 120)) + ')'; ctx.lineWidth = 0.08;
-      ctx.beginPath(); ctx.arc(ship.x, sy, 0.95, 0, TAU); ctx.stroke();
+    const x = projX(ship.x, sy), y = sy * u, blink = invuln > 0 && Math.floor(performance.now() / 70) % 2 === 0;
+    if (!blink) {
+      const fl = u * (0.7 + Math.random() * 0.3 + sp * 0.02);
+      drawGlow('cyan', x, y + 0.55 * u, u * 1.8, 0.55);                      // engine bloom (additive)
+      ctx.globalAlpha = 0.95; ctx.drawImage(spr.flame, x - 0.28 * u, y + 0.3 * u, 0.56 * u, fl); ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.save(); ctx.translate(x, y); ctx.rotate(ship.tilt); ctx.scale(1 - Math.abs(ship.tilt) * 0.22, 1);
+      ctx.drawImage(spr.ship, -1.5 * u, -1.5 * u, 3 * u, 3 * u); ctx.restore();
+      ctx.globalCompositeOperation = 'lighter';
     }
+    if (shieldOn) {
+      const pulse = 0.55 + 0.25 * Math.sin(performance.now() / 120);
+      drawGlow('cyan', x, y, u * 2.8, 0.25 + pulse * 0.2);
+      ctx.globalAlpha = pulse; ctx.strokeStyle = '#7ffbff'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, u * 0.95, 0, TAU); ctx.stroke();
+      ctx.globalAlpha = pulse * 0.4; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, u * 0.8, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    ctx.globalCompositeOperation = 'source-over';
   }
+  ctx.globalCompositeOperation = 'source-over';
 }
 function text(s, x, y, size, color, align, weight, alpha){
   ctx.globalAlpha = alpha === undefined ? 1 : alpha; ctx.fillStyle = color; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
   ctx.font = (weight || '700') + ' ' + size + 'px ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
   ctx.fillText(s, x, y); ctx.globalAlpha = 1;
 }
+function textS(s, x, y, size, color, align, weight, alpha){ text(s, x + 1.5, y + 2, size, 'rgba(0,0,10,0.7)', align, weight, alpha === undefined ? 1 : alpha * 0.8); text(s, x, y, size, color, align, weight, alpha); }
 const btn = { pause:{x:0,y:0,s:0}, mute:{x:0,y:0,s:0} };
-function layoutBtns(){
-  const s = clamp(fw / 11, 34, 46), m = 12;
-  btn.pause = { x:fx + fw - m - s, y:m + 4, s }; btn.mute = { x:fx + fw - m - s * 2 - 8, y:m + 4, s };
-}
+function layoutBtns(){ const s = clamp(fw / 11, 34, 46), m = 12; btn.pause = { x:fx + fw - m - s, y:m + 4, s }; btn.mute = { x:fx + fw - m - s * 2 - 8, y:m + 4, s }; }
 function drawBtn(b, icon){
-  ctx.strokeStyle = 'rgba(232,241,255,0.35)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(b.x, b.y, b.s, b.s, 10); ctx.stroke();
+  ctx.fillStyle = 'rgba(10,14,36,0.55)'; ctx.beginPath(); ctx.roundRect(b.x, b.y, b.s, b.s, 10); ctx.fill();
+  ctx.strokeStyle = 'rgba(232,241,255,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
   ctx.fillStyle = C.ink; ctx.strokeStyle = C.ink;
   const cx = b.x + b.s / 2, cy = b.y + b.s / 2, q = b.s * 0.2;
   if (icon === 'pause') { ctx.fillRect(cx - q * 0.9, cy - q, q * 0.7, q * 2); ctx.fillRect(cx + q * 0.2, cy - q, q * 0.7, q * 2); }
   else if (icon === 'play') { ctx.beginPath(); ctx.moveTo(cx - q * 0.7, cy - q); ctx.lineTo(cx + q, cy); ctx.lineTo(cx - q * 0.7, cy + q); ctx.closePath(); ctx.fill(); }
   else {
     ctx.beginPath(); ctx.moveTo(cx - q * 1.3, cy - q * 0.5); ctx.lineTo(cx - q * 0.5, cy - q * 0.5); ctx.lineTo(cx + q * 0.4, cy - q * 1.2); ctx.lineTo(cx + q * 0.4, cy + q * 1.2); ctx.lineTo(cx - q * 0.5, cy + q * 0.5); ctx.lineTo(cx - q * 1.3, cy + q * 0.5); ctx.closePath(); ctx.fill();
-    if (muted) { ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx + q * 0.8, cy - q * 0.7); ctx.lineTo(cx + q * 1.8, cy + q * 0.7); ctx.moveTo(cx + q * 1.8, cy - q * 0.7); ctx.lineTo(cx + q * 0.8, cy + q * 0.7); ctx.stroke(); }
-    else { ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx + q * 0.4, cy, q * 1.1, -0.9, 0.9); ctx.stroke(); }
+    ctx.lineWidth = 2;
+    if (muted) { ctx.beginPath(); ctx.moveTo(cx + q * 0.8, cy - q * 0.7); ctx.lineTo(cx + q * 1.8, cy + q * 0.7); ctx.moveTo(cx + q * 1.8, cy - q * 0.7); ctx.lineTo(cx + q * 0.8, cy + q * 0.7); ctx.stroke(); }
+    else { ctx.beginPath(); ctx.arc(cx + q * 0.4, cy, q * 1.1, -0.9, 0.9); ctx.stroke(); }
   }
 }
 function drawHUD(){
   const fs = clamp(fw / 12, 22, 40), lx = fx + 16;
   layoutBtns();
   if (state === 'play' || state === 'paused' || state === 'dead') {
-    text(String(Math.floor(score)), lx, 34, fs, C.ink, 'left', '800');
+    textS(String(Math.floor(score)), lx, 34, fs, C.ink, 'left', '800');
     text('BEST ' + best, lx, 34 + fs * 0.8, fs * 0.4, C.dim, 'left', '600');
-    text('WAVE ' + wave, fx + fw / 2, 24, fs * 0.42, C.dim, 'center', '700');
-    // shield energy bar
-    const bw = fw * 0.34, bx = fx + fw / 2 - bw / 2, by = 40;
-    ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(bx, by, bw, 4);
-    ctx.fillStyle = shieldOn ? C.cyan : 'rgba(61,245,255,0.6)'; ctx.fillRect(bx, by, bw * (shieldOn ? 1 : energy), 4);
-    if (streak > 1) text('GRAZE x' + streak, fx + fw / 2, by + 24, fs * 0.45, C.amber, 'center', '800', clamp(streakT, 0, 1));
+    text('WAVE ' + wave, cxp, 24, fs * 0.42, C.dim, 'center', '700');
+    // shield pips
+    const n = CFG.orbsForShield, pw = clamp(fw * 0.032, 9, 16), gap = 3, tw = n * (pw + gap) - gap, bx = cxp - tw / 2, by = 38;
+    const filled = shieldOn ? n : Math.floor(energy * n + 0.001);
+    for (let i = 0; i < n; i++) { ctx.fillStyle = i < filled ? (shieldOn ? C.cyan : 'rgba(61,245,255,0.75)') : 'rgba(255,255,255,0.10)'; ctx.beginPath(); ctx.roundRect(bx + i * (pw + gap), by, pw, 5, 2); ctx.fill(); }
+    if (shieldOn) { ctx.globalCompositeOperation = 'lighter'; drawGlow('cyan', cxp, by + 2, tw * 1.2, 0.25); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; }
+    if (streak > 1) textS('GRAZE x' + streak + (streak >= CFG.streakCap ? ' MAX' : ''), cxp, by + 26, fs * 0.45, C.amber, 'center', '800', clamp(streakT * 1.5, 0, 1));
   }
   drawBtn(btn.mute, 'mute');
   if (state === 'play' || state === 'paused') drawBtn(btn.pause, state === 'paused' ? 'play' : 'pause');
-  // floating texts
-  for (const q of texts) text(q.txt, fx + q.x * u, q.y * u, fs * (q.big ? 0.5 : 0.42), q.color, 'center', '800', clamp(q.life * 1.5, 0, 1));
-  if (bannerT > 0) text(bannerTxt, fx + fw / 2, H * 0.3, fs * 1.3, C.ink, 'center', '800', clamp(bannerT, 0, 1) * (bannerT > 1.3 ? (1.6 - bannerT) / 0.3 : 1));
+  for (const q of texts) { const x = projX(q.x, q.y); textS(q.txt, x, q.y * u, fs * (q.big ? 0.5 : 0.42), q.color, 'center', '800', clamp(q.life * 1.5, 0, 1)); }
+  if (bannerT > 0) textS(bannerTxt, cxp, H * 0.3, fs * 1.3, C.ink, 'center', '800', clamp(bannerT, 0, 1) * (bannerT > 1.3 ? (1.6 - bannerT) / 0.3 : 1));
 }
 function overlay(a){ ctx.fillStyle = 'rgba(5,6,13,' + a + ')'; ctx.fillRect(0, 0, W, H); }
 function drawScreens(){
-  const cx = fx + fw / 2, fs = clamp(fw / 9, 28, 64), touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+  const fs = clamp(fw / 9, 28, 64), touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
   if (state === 'menu') {
-    overlay(0.35);
-    text('SPACE RUNNER', cx, H * 0.30, fs, C.ink, 'center', '800');
-    text('DODGE  \u00B7  GRAZE  \u00B7  COLLECT', cx, H * 0.30 + fs * 0.85, fs * 0.28, C.cyan, 'center', '700');
+    overlay(0.3);
+    ctx.globalCompositeOperation = 'lighter'; drawGlow('violet', cxp, H * 0.30, fw * 1.3, 0.25); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    textS('SPACE RUNNER', cxp, H * 0.30, fs, C.ink, 'center', '800');
+    text('DODGE  \u00B7  GRAZE  \u00B7  COLLECT', cxp, H * 0.30 + fs * 0.85, fs * 0.28, C.cyan, 'center', '700');
     const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 350);
-    text(touch ? 'TAP TO LAUNCH' : 'PRESS SPACE TO LAUNCH', cx, H * 0.50, fs * 0.42, C.ink, 'center', '800', pulse);
+    text(touch ? 'TAP TO LAUNCH' : 'PRESS SPACE TO LAUNCH', cxp, H * 0.50, fs * 0.42, C.ink, 'center', '800', pulse);
     const hs = fs * 0.27, y0 = H * 0.58;
-    const lines = touch ? ['Drag to steer, or hold left / right half', 'Skim past rocks for graze bonuses', '8 orbs = shield'] : ['\u2190 \u2192  /  A D  to steer', 'Skim past rocks for graze bonuses', '8 orbs = shield   \u00B7   P pause   \u00B7   M mute'];
-    lines.forEach((l, i) => text(l, cx, y0 + i * hs * 1.6, hs, C.dim, 'center', '600'));
-    if (best > 0) text('BEST ' + best, cx, H * 0.78, fs * 0.4, C.amber, 'center', '800');
+    const lines = touch ? ['Drag to steer, or hold left / right half', 'Skim past rocks for graze bonuses (max x6)', '10 orbs = shield'] : ['\u2190 \u2192  /  A D  to steer', 'Skim past rocks for graze bonuses (max x6)', '10 orbs = shield   \u00B7   P pause   \u00B7   M mute'];
+    lines.forEach((l, i) => text(l, cxp, y0 + i * hs * 1.6, hs, C.dim, 'center', '600'));
+    if (best > 0) text('BEST ' + best, cxp, H * 0.78, fs * 0.4, C.amber, 'center', '800');
+    text('v' + SR_VERSION, cxp, H - 16, 11, 'rgba(124,136,176,0.6)', 'center', '600');
   } else if (state === 'paused') {
-    overlay(0.6); text('PAUSED', cx, H * 0.42, fs, C.ink, 'center', '800');
-    text(touch ? 'TAP TO RESUME' : 'PRESS P OR SPACE TO RESUME', cx, H * 0.42 + fs * 0.9, fs * 0.32, C.dim, 'center', '700');
+    overlay(0.6); textS('PAUSED', cxp, H * 0.42, fs, C.ink, 'center', '800');
+    text(touch ? 'TAP TO RESUME' : 'PRESS P OR SPACE TO RESUME', cxp, H * 0.42 + fs * 0.9, fs * 0.32, C.dim, 'center', '700');
   } else if (state === 'dead') {
     const a = clamp((deadT - 0.35) / 0.4, 0, 1); if (a <= 0) return;
     ctx.globalAlpha = a; overlay(0.55); ctx.globalAlpha = a;
-    text('SIGNAL LOST', cx, H * 0.27, fs * 0.9, C.red, 'center', '800', a);
-    text(String(Math.floor(score)), cx, H * 0.38, fs * 1.5, C.ink, 'center', '800', a);
-    text(newBest ? 'NEW BEST!' : 'BEST ' + best, cx, H * 0.38 + fs * 1.1, fs * 0.45, newBest ? C.amber : C.dim, 'center', '800', a);
-    const hs = fs * 0.3;
-    text('WAVE ' + wave + '   \u00B7   ORBS ' + orbsGot + '   \u00B7   GRAZES ' + nearCount, cx, H * 0.38 + fs * 1.9, hs, C.dim, 'center', '700', a);
+    textS('SIGNAL LOST', cxp, H * 0.27, fs * 0.9, C.red, 'center', '800', a);
+    textS(String(Math.floor(score)), cxp, H * 0.38, fs * 1.5, C.ink, 'center', '800', a);
+    text(newBest ? 'NEW BEST!' : 'BEST ' + best, cxp, H * 0.38 + fs * 1.1, fs * 0.45, newBest ? C.amber : C.dim, 'center', '800', a);
+    text('WAVE ' + wave + '   \u00B7   ORBS ' + orbsGot + '   \u00B7   GRAZES ' + nearCount, cxp, H * 0.38 + fs * 1.9, fs * 0.3, C.dim, 'center', '700', a);
     const pulse = deadT > 0.8 ? 0.6 + 0.4 * Math.sin(performance.now() / 350) : 0.2;
-    text(touch ? 'TAP TO RETRY' : 'PRESS SPACE TO RETRY', cx, H * 0.62, fs * 0.42, C.ink, 'center', '800', pulse * a);
+    text(touch ? 'TAP TO RETRY' : 'PRESS SPACE TO RETRY', cxp, H * 0.62, fs * 0.42, C.ink, 'center', '800', pulse * a);
     ctx.globalAlpha = 1;
   }
 }
 function draw(){
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = bgGrad || C.bg; ctx.fillRect(0, 0, W, H);
-  // stars (streak length follows speed)
+  SY = shipY();
   const sp = speedNow();
-  ctx.lineCap = 'butt';
-  for (const s of stars) {
-    const len = clamp(sp * s.z * 0.9, 0.5, 14);
-    ctx.globalAlpha = 0.25 + s.z * 0.6; ctx.strokeStyle = s.z > 0.7 ? '#cfe6ff' : '#7f8fd0'; ctx.lineWidth = s.z > 0.7 ? 1.4 : 1;
-    ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x, s.y - len); ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
+  drawBackground(sp);
   let ox = 0, oy = 0;
-  if (shakeT > 0) { const m = shakeMag * u * clamp(shakeT * 4, 0, 1); ox = rand(-m, m) * 0.4; oy = rand(-m, m) * 0.4; }
-  ctx.save(); ctx.translate(fx + ox, oy); ctx.scale(u, u);
-  if (state === 'menu') { ship.x = 5; ship.tilt = 0; }
+  if (shakeT > 0) { const m = shakeMag * u * clamp(shakeT * 4, 0, 1) * 0.35; ox = rand(-m, m); oy = rand(-m, m); }
+  ctx.save(); ctx.translate(ox, oy);
+  if (zoomT > 0) { const z = 1 + clamp(zoomT, 0, 0.3) * 0.08, py = SY * u; ctx.translate(cxp, py); ctx.scale(z, z); ctx.translate(-cxp, -py); }
+  if (state === 'menu') { ship.x = 5; ship.tilt = Math.sin(menuT * 1.2) * 0.08; }
   drawWorld();
   ctx.restore();
+  ctx.fillStyle = fogGrad; ctx.fillRect(0, 0, W, H * 0.42);   // atmospheric haze toward the horizon
+  if (Q >= 2) ctx.drawImage(vigWhite, 0, 0, W, H);
+  if (Q >= 1) { if (amberT > 0) { ctx.globalAlpha = clamp(amberT * 2, 0, 0.26); ctx.drawImage(vigAmber, 0, 0, W, H); ctx.globalAlpha = 1; } }
   drawHUD();
   if (flashT > 0) { ctx.fillStyle = 'rgba(255,255,255,' + clamp(flashT * 2.5, 0, 0.5) + ')'; ctx.fillRect(0, 0, W, H); }
   drawScreens();
@@ -524,7 +670,6 @@ const endPtr = e => { if (ptr && e.pointerId === ptr.id) ptr = null; };
 cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr); cv.addEventListener('lostpointercapture', endPtr);
 ['touchstart','touchmove','gesturestart','dblclick'].forEach(ev => document.addEventListener(ev, e => e.preventDefault(), { passive:false }));
 document.addEventListener('contextmenu', e => e.preventDefault());
-
 window.addEventListener('keydown', e => {
   const c = e.code;
   if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space'].includes(c)) e.preventDefault();
@@ -545,20 +690,30 @@ window.addEventListener('keyup', e => {
 window.addEventListener('blur', () => { keys.left = keys.right = false; ptr = null; pause(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 
-/* ---------- loop ---------- */
-let frames = 0;
+/* ---------- loop + automatic quality control ---------- */
+let frames = 0, ema = 1 / 60, cooldown = 90, slowFrames = 0;
+function setQuality(q){ Q = q; pcap = PCAPS[Q]; if (pn > pcap) pn = pcap; resize(); }
 function frame(now){
-  const rdt = clamp((now - lastTime) / 1000, 0, 1 / 30); lastTime = now;
-  try { update(rdt); draw(); frames++; } catch(err){ console.error(err); }
+  const raw = (now - lastTime) / 1000, rdt = clamp(raw, 0, 1 / 30); lastTime = now;
+  try {
+    update(rdt); draw(); frames++;
+    if (raw > 0 && raw < 0.25 && !document.hidden) {
+      ema = ema * 0.94 + raw * 0.06;
+      if (cooldown > 0) cooldown--;
+      else if (ema > 0.0235 && Q > 0 && ++slowFrames > 45) { setQuality(Q - 1); cooldown = 150; slowFrames = 0; ema = 1 / 60; }
+      else if (ema <= 0.0235) slowFrames = 0;
+    }
+  } catch(err){ console.error(err); }
   requestAnimationFrame(frame);
 }
 resize();
 requestAnimationFrame(t0 => { lastTime = t0; frame(t0); });
 
-// read-only hooks for automated testing
-window.__runner = { get state(){ return state; }, get frames(){ return frames; }, get score(){ return Math.floor(score); }, get wave(){ return wave; },
-  get t(){ return t; }, get orbs(){ return orbsGot; }, get grazes(){ return nearCount; }, get ship(){ return { x:ship.x, y:shipY() }; },
-  get objs(){ return objs.map(o => ({ k:o.k, x:o.x, y:o.y, cr:o.cr || o.r })); }, get best(){ return best; } };
+// test hooks are only exposed with ?debug in the URL
+if (DEBUG) window.__runner = { get state(){ return state; }, get frames(){ return frames; }, get score(){ return Math.floor(score); }, get wave(){ return wave; },
+  get t(){ return t; }, get orbs(){ return orbsGot; }, get grazes(){ return nearCount; }, get ship(){ return { x:ship.x, y:shipY() }; }, get q(){ return Q; }, get ema(){ return ema; },
+  get objs(){ return objs.map(o => ({ k:o.k, x:o.x, y:o.y, cr:o.cr || o.r })); }, get best(){ return best; }, get gap(){ return gapHalf(); },
+  step(dt){ update(dt); }, keys, start, setQuality, pause, get paused(){ return state === 'paused'; }, resume };
 })();
 </script>
 </body>
